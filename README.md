@@ -1,31 +1,24 @@
 # hltv-bot
 
-HLTV 赛程/赛事提醒 + 赛程总页比分监控。时间 **CST**。通知发到已授权群，默认无声。
+这是一个看 HLTV 的 Telegram 机器人。赛程、赛事和比分都发到群里，时间用北京时间。只有允许过的群收得到，发出去默认不响。
 
-默认 **headed Chrome + Xvfb**（`hltv-chrome`），在 keeper tab 里拉 HTML。`HLTV_CDP_URL=off` 关掉 keeper 线程。
+页面是一台一直开着的 Chrome 在看，bot 就读这个页面。这台 Chrome 怎么装，写在 [deploy/chrome-session/README.md](deploy/chrome-session/README.md)。不想连它的话，把 `HLTV_CDP_URL` 设成 `off`。
 
-## 文档
+别的说明：[现在怎么串的](docs/architecture.md)，[页面上读哪些字段](docs/hltv-api.md)，[被 Cloudflare 拦住了怎么办](docs/cloudflare.md)，[某一届赛事的卡片](docs/event-skins.md)。
 
-| 文档 | |
-|---|---|
-| [docs/architecture.md](docs/architecture.md) | 现行 `main` 架构速查 |
-| [docs/hltv-api.md](docs/hltv-api.md) | 非官方 HLTV 接口：赛程列表和单场终分 |
-| [docs/cloudflare.md](docs/cloudflare.md) | keeper tab 与 Turnstile |
-| [docs/event-skins.md](docs/event-skins.md) | 赛事卡面 |
-| [deploy/chrome-session/README.md](deploy/chrome-session/README.md) | VPS 常驻 Chrome + Xvfb（bot 只 attach `:9222`） |
+## 跑起来
 
-## 安装
+自己电脑上：
 
 ```bash
 uv sync
+cp .env.example .env
 uv run python -m hltv_bot bot
 ```
 
-依赖：`python-dotenv`、`pillow`、`weasyprint`、`pypdfium2`、`websocket-client`（CDP）。Telegram 仍用标准库 urllib。
+`.env` 里填机器人 token，还有管理员的 Telegram id。id 写在 `TELEGRAM_ADMIN_IDS`，好几个人就用逗号隔开。
 
-## 服务器
-
-用 **systemd**，别用 tmux。Chrome 的装法见 [deploy/chrome-session/README.md](deploy/chrome-session/README.md)。
+放到服务器上，用 systemd 挂着：
 
 ```bash
 git clone https://github.com/woq/V-CS-BOT.git /opt/hltv-bot
@@ -38,49 +31,18 @@ systemctl daemon-reload
 systemctl enable --now hltv-bot
 ```
 
-改代码后：`git pull && uv sync && systemctl restart hltv-bot`。不要 `start` / `restart` `hltv-chrome`。
+代码改完以后拉下来，再装一次依赖，然后重启 bot：`git pull && uv sync && systemctl restart hltv-bot`。Chrome 让它接着开。Chrome 重启过的话，人机验证会掉，得重新去页面上过一次。
 
-## Telegram
+## 群里怎么用
 
-```bash
-cp .env.example .env
-# TELEGRAM_BOT_TOKEN=...
-# TELEGRAM_ADMIN_IDS=
-uv run python -m hltv_bot bot
-```
+群里发 `/hltv` 也能看到命令说明。
 
-### 命令分类速查
+已经允许的群里，谁都可以看比赛 `/matches`、看赛事 `/events`。想要文字就在后面加 `text`。`/bump` 是把某场的比分卡再顶上来。
 
-权限：已授权群成员 / 本群群管 / owner（`TELEGRAM_ADMIN_IDS`）。详见 `/hltv`。
+这个群的管理员管本群。`/watch` 打开多场比分，`/watch off` 关掉，`/stop` 只关比分推送。`/follow` 和 `/unfollow` 是本群单场推送的开关。`/allow` 是让这个群开始收消息，`/deny` 是不要再发了。
 
-| 类别 | 命令 | 说明 |
-|---|---|---|
-| **公开（已授权群）** | `/matches` `/events` `/bump` `/hltv` | 列表默认图片；`text` 纯文本；`/bump` 置顶比分卡 |
-| **本群群管** | `/watch` `/watch off` `/stop` | 本群多场比分开/关；`/stop` **只关本群比分** |
-| | `/follow` `/unfollow` | 本群单场通道（不带比赛 id） |
-| | `/allow` `/deny` | 本群加入/移出通知白名单（远程 `-100…` 仅 owner） |
-| **仅 owner** | `/reminder` `/track` `/untrack` | 赛事预览；全局赛程/赛事提醒 |
-| | `/follow id` `/ignore` `/cover` … | 全局名单 |
-| | `/stars` `/digest` `/window` `/silent` | 全局配置 |
-| | `/status` `/groups` `/debug` | 运维 |
+机器人管理员管所有群：赛事预览、提醒开不开、盯哪些比赛、每天几点发、最低几颗星、响不响，以及看现在跑得怎么样。要允许另一个群，就在 `/allow` 后面加上那个群的 id。
 
-owner Telegram user id 通过 `.env` 里 `TELEGRAM_ADMIN_IDS` 设置（逗号分隔）。
+群拉进来以后，得先有人发一次 `/allow`，这个群才收得到开赛、比分和赛事提醒。默认不响，管理员发 `/silent off` 才会响。
 
-### 核心工作流与功耗机制
-
-- **群组白名单与静音**：拉进群后由本群群管或 owner 发 `/allow`。开赛、比分、赛事提醒只发这些群，默认无声（owner `/silent off` 响铃）。
-- **自然比赛日周期**：CST 10:00 → 次日 10:00。
-- **比分监控**：跟赛程总页 HTML。进入 LIVE 发卡并提速；Map/Match winner 等按列表变化推；打完后拉长间隔。
-- **自适应反爬**：LIVE 高频；遇 CF/频控阶梯退避后回落。
-- **消息**：`/matches` `/events` 等交互约 30s 自删；比分/提醒卡保留。
-- **权限**：群管管本群开关；全局配置 / 名单仅 owner。
-
-## 建议跑在哪
-
-启动时会调用 Telegram `setMyCommands`。若群里 bot 收不到命令，去 @BotFather → /setprivacy → Disable。
-
-限流：`/matches`、`/events` 8 秒；列表缓存 45 秒；提醒大约每 90 秒看一次页面。
-
-Bot 默认 `HLTV_LOG=DEBUG`。改成 INFO：`HLTV_LOG=INFO uv run python -m hltv_bot bot`。
-
-提交或 push 前跑 `AGENTS.md` 里那条 pytest。
+一天从早上 10 点算到第二天早上 10 点。比分跟着赛程那一页走，开打了发一张卡，有变化再发。列表有缓存。查列表发出来的图过一会儿自己删，比分和提醒留在群里。
