@@ -1461,7 +1461,13 @@ class HltvTelegramBot:
                 out[mid] = self._result_cache[mid]
                 continue
             row = listed.get(mid)
-            stopped = row is not None and self._looks_final(row, bool(snap.get("live")))
+            # A live series that has left the list may simply have ended
+            # (the list drops it at the last round). Fetch its page: a
+            # finished result is cached and lets the absence path announce
+            # the real winner; a partial result (between maps) is dropped
+            # below and retried after the gap.
+            absent_live = row is None and bool(snap.get("live"))
+            stopped = absent_live or (row is not None and self._looks_final(row, bool(snap.get("live"))))
             gap = bool(row is not None and self._has_unseen_map(snap))
             if not stopped and not gap:
                 continue

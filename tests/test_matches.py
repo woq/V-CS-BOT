@@ -120,6 +120,30 @@ def test_livescore_follows_team_slot_not_document_order():
     assert row["won2"] == "0"
 
 
+def test_livescore_slots_carry_team_ids_not_one_two():
+    """Real HLTV markup: data-livescore-team is the team id. Pairing must
+    follow the ids, not the document order of the spans."""
+    html = """
+    <div class="match-wrapper live-match-container" data-match-id="9" live="true" team1="10621" team2="8297">
+      <a href="/matches/9/a-vs-b-cup">
+        <div class="match-meta">bo3</div>
+        <div class="match-teamname">1win</div>
+        <div class="match-teamname">FURIA</div>
+        <span data-livescore-current-map-score="1" data-livescore-team="8297"></span>
+        <span data-livescore-maps-won-for="" data-livescore-team="8297">1</span>
+        <span data-livescore-current-map-score="4" data-livescore-team="10621"></span>
+        <span data-livescore-maps-won-for="" data-livescore-team="10621">0</span>
+        <div data-maps="Cache,Dust2,Mirage"></div>
+      </a>
+    </div>
+    """
+    row = parse_match_list(html, limit=0)[0]
+    assert row["score1"] == "4"
+    assert row["score2"] == "1"
+    assert row["won1"] == "0"
+    assert row["won2"] == "1"
+
+
 def test_series_maps_lead_with_the_current_one():
     from hltv_bot.matches import map_order
 

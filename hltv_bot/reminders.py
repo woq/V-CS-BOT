@@ -491,6 +491,20 @@ def merge_map_winners(old: dict, row: dict, rounds: tuple[int, int] | None) -> l
             idx = int(idx_raw)
             if 0 <= idx < n and wins[idx] == 0 and rounds[0] != rounds[1]:
                 wins[idx] = 1 if rounds[0] > rounds[1] else 2
+    if n:
+        # A win can only sit on a map that has been played: the tally HLTV
+        # reports, or a stored round score that is already over. Anything
+        # past that is a phantom entry (a stale final reading repeated on
+        # the next map) and would clinch the series early, because
+        # _series_tally prefers the counted wins over the reported tally.
+        tally = _forward_pair(_won_pair(old), new_won) or (0, 0)
+        played = tally[0] + tally[1]
+        over_count = sum(
+            1 for pair in _parse_round_list(str(row.get("map_rounds") or "")) if pair and map_is_over(*pair)
+        )
+        cap = max(played, over_count)
+        for i in range(cap, n):
+            wins[i] = 0
     return wins
 
 
@@ -596,6 +610,14 @@ def backfill_map_scores(row: dict, result: dict | None) -> dict:
             changed = True
         side = int(match.get("winner") or 0)
         if side in {1, 2} and winners[i] == 0:
+            # Never count more wins than have been played: the tally HLTV
+            # reports, or the finished maps on the match page. A win already
+            # placed by tally for the same map under another slot must not
+            # be counted twice, or the series clinches early.
+            tally = _won_pair(row) or (0, 0)
+            cap = max(tally[0] + tally[1], len(maps))
+            if sum(1 for item in winners if item) >= cap:
+                continue
             winners[i] = side
             changed = True
     if not changed:
@@ -1627,6 +1649,11 @@ def plan_reminders(
                         # never seen (restart, or joining mid-series).
                         view = backfill_map_scores(view, final)
                 match_sent = bool(old.get("match_sent"))
+                if match_sent and known and not _clinched(view, winners, rounds):
+                    # A phantom tally once set this flag (e.g. a second map
+                    # win recorded before that map was played). The series
+                    # is demonstrably not over; resume score notices.
+                    match_sent = False
                 halftimes = str(old.get("halftimes") or "")
                 ht_set = {x.strip() for x in halftimes.split(",") if x.strip()}
                 current_map_idx = str(view.get("map_index") or "0")
@@ -1747,12 +1774,13 @@ def plan_reminders(
                     win_side = _final_side(row, winners, rounds)
 
                     old_score_str = str(row.get("score") or "").strip()
-                    # A match cannot be announced as "Match winner" if:
-                    # 1) Neither team won (win_side == 0)
-                    # 2) Score was 0-0 / unstarted / not real score and no maps won
-                    has_winner = win_side in {1, 2}
-                    has_progress = _real_score(old_score_str) or any(winners)
-                    if has_winner and has_progress:
+                    # Absence alone does not end a series: between maps the
+                    # row can leave the list while the next map is being
+                    # set up. Only announce the match when the stored tally
+                    # (or a match-page result overlaid above) actually
+                    # reaches the series target, or a bo1 map is over.
+                    # A leader on rounds or on maps played is not enough.
+                    if win_side in {1, 2} and _clinched(row, winners, rounds):
                         notes.append(
                             _score_notice(
                                 "match",

@@ -7,6 +7,7 @@ from hltv_bot.reminders import (
     _event_html,
     current_match_notice,
     empty_state,
+    merge_map_winners,
     plan_reminders,
     score_text,
 )
@@ -113,9 +114,10 @@ def test_match_soon_live_score_and_final():
     assert "1" in state["matches"]
     later = now + timedelta(seconds=12)
     state, notes = plan_reminders(state, [], None, now=later, cfg=cfg)
-    assert notes[0].key == "m:1:match"
-    assert notes[0].card["label"] == "Match winner"
-    assert "<code>1</code>" in notes[0].html and "<code>0</code>" in notes[0].html
+    # Absence on its own is not a finish: a 1-0 lead in a bo3 (tally 0-0,
+    # no map decided) must not be announced as Match winner. The row has
+    # still settled out of the tracked set.
+    assert notes == []
     assert "1" not in state["matches"]
 
 
@@ -781,8 +783,121 @@ def test_absence_holds_then_settles_for_a_real_score():
     assert notes == []
     assert "1" in state["matches"]
     state, notes = plan_reminders(state, [], None, now=now + timedelta(seconds=12), cfg=cfg)
-    assert notes[0].key == "m:1:match"
+    # Settled, but not announced: the stored tally (0-0 in a bo3, map in
+    # progress at 1-0) never reached the series target.
+    assert notes == []
     assert "1" not in state["matches"]
+
+
+def test_absence_between_maps_does_not_clinch_series():
+    """Production bug (2400794): map 1 ends 2-13, the row leaves /matches
+    while map 2 is being set up, and the bot announced a 0-2 Match winner
+    minutes before map 2 even started."""
+    now = datetime(2026, 12, 12, 20, 56, tzinfo=CST)
+    base = dict(
+        id="2400794",
+        team1="1win",
+        team2="FURIA",
+        event="PGL Major Singapore 2026",
+        event_id="8302",
+        stars="4",
+        url="https://www.hltv.org/matches/2400794/x",
+        live="1",
+        format="bo3",
+        maps="Cache · Dust2 · Mirage",
+    )
+    cfg = RemindConfig(min_stars=1)
+    state, _ = plan_reminders(empty_state(), [{**base, "score1": "2", "score2": "12", "won1": "0", "won2": "0", "map_index": "0"}], None, now=now, cfg=cfg)
+    state, notes = plan_reminders(state, [{**base, "score1": "2", "score2": "13", "won1": "0", "won2": "1", "map_index": "0"}], None, now=now, cfg=cfg)
+    assert [n.key for n in notes] == ["m:2400794:map:0"]
+    assert state["matches"]["2400794"]["map_winners"] == "2,0,0"
+
+    state, notes = plan_reminders(state, [], None, now=now + timedelta(seconds=2), cfg=cfg)
+    assert notes == []
+    state, notes = plan_reminders(state, [], None, now=now + timedelta(seconds=14), cfg=cfg)
+    assert notes == []
+    assert "2400794" not in state["matches"]
+
+    # Map 2 reappears: tracking resumes from the new map, no phantom win.
+    state, notes = plan_reminders(state, [{**base, "score1": "1", "score2": "0", "won1": "0", "won2": "1", "map_index": "1"}], None, now=now + timedelta(minutes=4), cfg=cfg)
+    assert notes == []
+    saved = state["matches"]["2400794"]
+    assert saved["map_winners"] == "2,0,0"
+    assert saved["match_sent"] is False
+    assert saved["map_index"] == "1"
+    state, notes = plan_reminders(state, [{**base, "score1": "2", "score2": "0", "won1": "0", "won2": "1", "map_index": "1"}], None, now=now + timedelta(minutes=5), cfg=cfg)
+    assert [n.key for n in notes] == ["m:2400794:score:2-0|bo3"]
+
+
+def test_merge_map_winners_caps_phantom_second_map_win():
+    """A stored winners list past the played tally must not survive a
+    merge: HLTV says 0-1 and map 2 stands 3-0, so Dust2 cannot already be
+    a FURIA win."""
+    old = {
+        "won1": "0",
+        "won2": "1",
+        "map_winners": "2,2,0",
+        "map_rounds": "2-13,3-0",
+        "score": "3-0",
+        "map_index": "1",
+    }
+    row = {
+        "won1": "0",
+        "won2": "1",
+        "map_rounds": "2-13,3-0",
+        "score1": "3",
+        "score2": "0",
+        "map_index": "1",
+        "maps": "Cache · Dust2 · Mirage",
+    }
+    assert merge_map_winners(old, row, (3, 0)) == [2, 0, 0]
+
+
+def test_phantom_match_sent_heals_when_tally_is_not_clinched():
+    """State left over from the premature 0-2 announcement: match_sent set
+    and Dust2 already recorded as a FURIA win while HLTV says 0-1 and the
+    map stands 3-0 to 1win. The next poll must clear both."""
+    now = datetime(2026, 12, 12, 21, 20, tzinfo=CST)
+    base = dict(
+        id="2400794",
+        team1="1win",
+        team2="FURIA",
+        event="PGL Major Singapore 2026",
+        event_id="8302",
+        stars="4",
+        url="https://www.hltv.org/matches/2400794/x",
+        live="1",
+        format="bo3",
+        maps="Cache · Dust2 · Mirage",
+        map_index="1",
+        won1="0",
+        won2="1",
+        score1="3",
+        score2="0",
+        team1_id="10621",
+        team2_id="8297",
+        team1_logo="",
+        team2_logo="",
+        event_logo="",
+        time="LIVE",
+        unix="",
+    )
+    cfg = RemindConfig(min_stars=1)
+    state, _ = plan_reminders(empty_state(), [base], None, now=now, cfg=cfg)
+    # Simulate the corrupted snapshot the old code persisted.
+    saved = state["matches"]["2400794"]
+    saved["match_sent"] = True
+    saved["map_winners"] = "2,2,0"
+    saved["map_rounds"] = "2-13,3-0"
+    saved["opened"] = True
+    saved["previewed"] = True
+    saved["live"] = True
+
+    state, notes = plan_reminders(state, [{**base, "score1": "4", "score2": "0"}], None, now=now + timedelta(seconds=30), cfg=cfg)
+    assert [n.key for n in notes] == ["m:2400794:score:4-0|bo3"]
+    saved = state["matches"]["2400794"]
+    assert saved["match_sent"] is False
+    assert saved["map_winners"] == "2,0,0"
 
 
 def test_anti_flapping_retains_missing_match_until_the_window():

@@ -493,14 +493,29 @@ def _livescore_slots(chunk: str, rx: re.Pattern[str]) -> list[tuple[str, str]]:
     return found
 
 
-def _pair_by_slot(pairs: list[tuple[str, str]]) -> tuple[str, str]:
-    """Team 1 then team 2. Without slot attributes, keep document order."""
+def _pair_by_slot(
+    pairs: list[tuple[str, str]], team1_id: str = "", team2_id: str = ""
+) -> tuple[str, str]:
+    """Team 1 then team 2.
+
+    ``data-livescore-team`` carries the team id on the real page (and
+    ``1``/``2`` in fixtures), so map it through the row's team ids first.
+    Without usable slot attributes, keep document order.
+    """
     if not pairs:
         return "", ""
-    by_slot = {slot: value for slot, value in pairs if slot in {"1", "2"}}
+    mapped: list[tuple[str, str]] = []
+    for slot, value in pairs:
+        if team1_id and slot == team1_id:
+            mapped.append(("1", value))
+        elif team2_id and slot == team2_id:
+            mapped.append(("2", value))
+        else:
+            mapped.append((slot, value))
+    by_slot = {slot: value for slot, value in mapped if slot in {"1", "2"}}
     if "1" in by_slot and "2" in by_slot:
         return by_slot["1"], by_slot["2"]
-    values = [value for _slot, value in pairs]
+    values = [value for _slot, value in mapped]
     first = values[0] if values else ""
     second = values[1] if len(values) > 1 else ""
     return first, second
@@ -572,8 +587,10 @@ def _parse_wrappers(html: str, *, limit: int = 100, exclude_tbd: bool = False) -
         pool = _MAP_POOL.search(chunk)
         map_names = [pretty_name(part.strip()) for part in (pool.group(1).split(",") if pool else []) if part.strip()]
         maps = " · ".join(map_names)
-        won1, won2 = _pair_by_slot(_livescore_slots(chunk, _WON_TEXT))
-        score1, score2 = _pair_by_slot(_livescore_slots(chunk, _CURRENT_MAP_SCORE))
+        won1, won2 = _pair_by_slot(_livescore_slots(chunk, _WON_TEXT), team1_id, team2_id)
+        score1, score2 = _pair_by_slot(
+            _livescore_slots(chunk, _CURRENT_MAP_SCORE), team1_id, team2_id
+        )
         if not score1 and not score2:
             score1, score2 = _team_scores(chunk)
         won_nums = [int(won1), int(won2)] if won1.isdigit() and won2.isdigit() else []
