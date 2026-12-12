@@ -598,6 +598,44 @@ def test_cmd_matches_text_mode(monkeypatch):
 
 
 
+def test_cmd_matches_enriches_stages_on_direct_fetch(monkeypatch):
+    """_cmd_matches fetches outside _refresh_list; stages must still land."""
+    from hltv_bot.bot import HltvTelegramBot
+
+    class FakeTg:
+        def __init__(self):
+            self.messages = []
+
+        def send_message(self, chat_id, text):
+            self.messages.append(text)
+            return {"message_id": 1}
+
+    fake_tg = FakeTg()
+    bot = HltvTelegramBot(fake_tg)
+    soon = str(int(datetime.now(CST).timestamp() * 1000))
+    mock_rows = [
+        {
+            "id": "2400794",
+            "team1": "1win",
+            "team2": "FURIA",
+            "event": "PGL Major Singapore 2026",
+            "event_id": "8302",
+            "stars": "4",
+            "url": "https://hltv.org/1",
+            "unix": soon,
+            "live": "0",
+            "format": "bo3",
+        }
+    ]
+    monkeypatch.setattr("hltv_bot.bot.fetch_matches", lambda *a, **k: list(mock_rows))
+    monkeypatch.setattr("hltv_bot.bot.cached_event_stages", lambda eid: None)
+    monkeypatch.setattr("hltv_bot.bot.fetch_event_stage_map", lambda *a, **k: {"2400794": "semi"})
+    monkeypatch.setattr("hltv_bot.cards.render_card", lambda card: b"png")
+    bot._cmd_matches(123, "text")
+    assert fake_tg.messages
+    assert "半决赛" in fake_tg.messages[0]
+
+
 def test_parse_match_result_reads_each_map_final_and_winner():
     from hltv_bot.matches import parse_match_result
 

@@ -549,6 +549,9 @@ class HltvTelegramBot:
         except CloudflareError as e:
             self._reply(chat_id, f"Cloudflare 拦了列表页：{e}\n{h(cf_hint())}")
             return
+        # A direct fetch bypasses _refresh_list, so attach stages here too
+        # (the dicts are shared with the matches cache).
+        self._enrich_stages(rows)
         rows = prepare_match_list(rows, datetime.now(CST))
         cfg = self._cfg()
         min_stars = cfg.min_stars
@@ -910,6 +913,7 @@ class HltvTelegramBot:
         if not matches:
             try:
                 matches = fetch_matches()
+                self._enrich_stages(matches)
                 self._list_rows = matches
             except Exception:
                 matches = []
