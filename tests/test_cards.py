@@ -108,6 +108,54 @@ def test_winner_card_puts_name_then_score_and_map_logos():
     assert "name ct" not in live_html and "name t" not in live_html
 
 
+def test_stage_badge_on_match_and_list_cards():
+    from hltv_bot.cards import _match_html
+
+    base = {
+        "view": "match",
+        "kind": "score",
+        "label": "比分",
+        "team1": "G2",
+        "team2": "1win",
+        "pair": ("3", "5"),
+        "event": "PGL Major Singapore 2026",
+        "clock": "12-13 14:30",
+    }
+    html = _match_html(base, 420, 520)
+    assert "决赛" not in html
+    html = _match_html({**base, "stage": "third", "stage_label": "季军赛"}, 420, 520)
+    assert "badge-stage stage-third" in html
+    assert "季军赛" in html
+    winner = {**base, "kind": "match", "label": "Match winner", "winner": 1, "stage": "final", "stage_label": "决赛"}
+    html = _match_html(winner, 500, 520)
+    assert "badge-stage stage-final" in html
+    assert "决赛" in html
+
+    listed = _matches_html(
+        {
+            "view": "matches",
+            "rows": [
+                {
+                    "id": "2400795",
+                    "team1": "G2",
+                    "team2": "1win",
+                    "score1": "",
+                    "score2": "",
+                    "time": "12/13 14:30",
+                    "event": "PGL Major Singapore 2026",
+                    "event_id": "8302",
+                    "format": "bo3",
+                    "stage": "third",
+                }
+            ],
+        },
+        400,
+        416,
+    )
+    assert "mstage stage-third" in listed
+    assert "季军赛" in listed
+
+
 def test_matches_card_html_and_render():
     card = {
         "view": "matches",

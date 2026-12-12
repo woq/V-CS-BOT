@@ -900,6 +900,43 @@ def test_phantom_match_sent_heals_when_tally_is_not_clinched():
     assert saved["map_winners"] == "2,0,0"
 
 
+def test_stage_marks_cards_caption_digest_and_snapshot():
+    from hltv_bot.reminders import format_digest_html
+
+    now = datetime(2026, 12, 12, 21, 0, tzinfo=CST)
+    row = _match(
+        id="2400794",
+        team1="1win",
+        team2="FURIA",
+        event="PGL Major Singapore 2026",
+        event_id="8302",
+        live="1",
+        score1="0",
+        score2="0",
+        format="bo3",
+        maps="Cache · Dust2 · Mirage",
+        map_index="0",
+        won1="0",
+        won2="0",
+        stage="semi",
+        unix="",
+    )
+    cfg = RemindConfig(min_stars=1)
+    state, _ = plan_reminders(empty_state(), [_match(**{**row, "live": "0", "score1": "", "score2": ""})], None, now=now, cfg=cfg)
+    state, notes = plan_reminders(state, [row], None, now=now, cfg=cfg)
+    assert [n.key for n in notes] == ["m:2400794:preview"]
+    assert notes[0].card["stage"] == "semi"
+    assert notes[0].card["stage_label"] == "半决赛"
+    assert "半决赛" in notes[0].html
+    assert state["matches"]["2400794"]["stage"] == "semi"
+
+    final_row = {**row, "id": "2400796", "team2": "FURIA", "format": "bo5", "stage": "final", "live": "0"}
+    begin = now.replace(hour=10, minute=0, second=0, microsecond=0)
+    text = format_digest_html([final_row], hour="21", begin=begin, end=begin + timedelta(days=1))
+    assert "决赛" in text
+    assert "半决赛" not in text
+
+
 def test_anti_flapping_retains_missing_match_until_the_window():
     now = datetime(2026, 9, 24, 18, 0, tzinfo=CST)
     soon = int((now + timedelta(minutes=10)).timestamp() * 1000)

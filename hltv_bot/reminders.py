@@ -855,6 +855,10 @@ def _match_card(
     wins = list(winners or [])
     pair = _shown_pair(kind, row, score, wins)
     rows = _map_rows(row, wins, rounds=rounds)
+    from hltv_bot.matches import stage_key as _stage_key
+    from hltv_bot.matches import stage_label as _stage_label
+
+    stage = _stage_key(row.get("stage"))
     label = _KIND.get(kind, kind)
     if kind == "halftime" and rounds is not None and rounds[0] + rounds[1] >= 27:
         label = "加时换边"
@@ -875,6 +879,8 @@ def _match_card(
         "map_rows": rows,
         "map_score": _map_score_line(kind, row, rounds, winner),
         "event": row.get("event") or "",
+        "stage": stage,
+        "stage_label": _stage_label(stage),
         "note": "",
         "clock": _clock(when, str(row.get("time") or "")),
     }
@@ -939,6 +945,9 @@ def _match_caption(card: dict, row: dict) -> str:
     if event:
         tier = tier_label(classify_tier(event))
         footer_bits.append(f"<b>{h(tier)}</b> {h(event)}")
+    stage_text = str(card.get("stage_label") or "").strip()
+    if stage_text:
+        footer_bits.append(f"<b>{h(stage_text)}</b>")
     clock = card.get("clock") or ""
     if clock:
         footer_bits.append(f"<code>{h(clock)} CST</code>")
@@ -1105,6 +1114,7 @@ def _snapshot_match(
         "score1": score1,
         "score2": score2,
         "format": row.get("format") or "",
+        "stage": row.get("stage") or "",
         "maps": row.get("maps") or "",
         "map_index": row.get("map_index") or "",
         "won1": row.get("won1") or "",
@@ -1194,6 +1204,11 @@ def format_digest_html(rows: list[dict], *, hour: str, begin: datetime, end: dat
             bits = [f"<code>{h(clock)}</code>", face]
             if fmt:
                 bits.append(h(fmt))
+            from hltv_bot.matches import stage_label as _stage_label
+
+            stage_text = _stage_label(row.get("stage"))
+            if stage_text:
+                bits.append(h(stage_text))
             bits.append(f"<code>{h(row.get('id') or '')}</code>")
             lines.append("  ".join(bits))
         if shown >= 24:
@@ -1756,6 +1771,7 @@ def plan_reminders(
                     "score2": old.get("score2"),
                     "score": old.get("score") or "",
                     "format": old.get("format"),
+                    "stage": old.get("stage") or "",
                     "maps": old.get("maps"),
                     "map_index": old.get("map_index"),
                     "won1": old.get("won1"),

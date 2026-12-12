@@ -68,6 +68,34 @@ html, body {
   color: #ffaa00;
   letter-spacing: 0.08em;
 }
+.badge-stage {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-family: "Rajdhani", sans-serif;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #121210;
+  vertical-align: 2px;
+  margin-left: 8px;
+}
+.mstage {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-family: "Rajdhani", sans-serif;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #121210;
+  margin-right: 6px;
+  vertical-align: 1px;
+}
+.stage-final { background: #f5a623; }
+.stage-semi { background: #ff8c42; }
+.stage-quarter { background: #7ab2f0; }
+.stage-third { background: #cd9f6a; }
 .trow { display: flex; align-items: center; margin-top: 10px; }
 .tlogo, .tlogo-ph { width: 24px; height: 24px; margin-right: 10px; object-fit: contain; flex: 0 0 24px; }
 .tlogo-ph, .elogo-ph { display: inline-block; background: #3a3833; }
@@ -902,7 +930,7 @@ def _winner_block(card: dict) -> str:
     t2_logo = card.get("logo2") or ""
     t2_id = str(card.get("team2_id") or "")
 
-    bits = [f"<div class='kicker'>{_e(card.get('label'))}</div>"]
+    bits = [f"<div class='kicker'>{_e(card.get('label'))}{_stage_badge(card.get('stage'), card.get('stage_label'))}</div>"]
 
     if winner in {1, 2}:
         win_name = t1_name if winner == 1 else t2_name
@@ -968,10 +996,11 @@ def _match_html(card: dict, height: int, width: int) -> str:
                 "<div class='kicker kicker-ht'>"
                 f"<span class='badge-ht'>{badge}</span>"
                 f"<span class='ht-desc'>{desc}</span>"
+                f"{_stage_badge(card.get('stage'), card.get('stage_label'))}"
                 "</div>"
             )
         else:
-            kicker_html = f"<div class='kicker'>{_e(card.get('label'))}</div>"
+            kicker_html = f"<div class='kicker'>{_e(card.get('label'))}{_stage_badge(card.get('stage'), card.get('stage_label'))}</div>"
         live_cls = " is-live" if accent == "live" else ""
         head = (
             f"<div class='match-island{live_cls}'>"
@@ -1023,6 +1052,16 @@ def _tier_class(tier: str) -> str:
         "T2": "tier-t2",
         "T3": "tier-t3",
     }.get(tier or "", "tier-other")
+
+
+def _stage_badge(stage: object, label: object = "", cls: str = "badge-stage") -> str:
+    from hltv_bot.matches import stage_key, stage_label
+
+    key = stage_key(stage)
+    text = str(label or "").strip() or stage_label(key)
+    if not key or not text:
+        return ""
+    return f"<span class='{cls} stage-{_e(key)}'>{_e(text)}</span>"
 
 
 def _tier_mark(tier: str) -> str:
@@ -1135,6 +1174,7 @@ def _match_cell(row: dict, *, compact: bool, event_line: bool) -> str:
     is_cov = bool(row.get("covered"))
     fmt = str(row.get("format") or "").strip().upper()
     fmt_badge = f"<span class='mfmt'>{_e(fmt)}</span>" if fmt else ""
+    stage_badge = _stage_badge(row.get("stage"), cls="mstage")
     cov_badge = "<span class='mcovered'>★</span>" if is_cov else ""
     data_attrs = f" data-live='{'1' if live else '0'}'" + (" data-covered='1'" if is_cov else "")
     body = (
@@ -1143,6 +1183,7 @@ def _match_cell(row: dict, *, compact: bool, event_line: bool) -> str:
         f"<span class='mtag{' on' if live else ''}'>LIVE</span>"
         f"<span class='mtime'>{_e(clock)}</span>"
         + fmt_badge
+        + stage_badge
         + cov_badge
         + f"<span class='mstars'>{_e(stars)}</span>"
         "</div>"

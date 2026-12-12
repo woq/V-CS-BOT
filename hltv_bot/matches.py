@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
@@ -142,6 +143,149 @@ def map_is_over(left: int, right: int) -> bool:
     if hi == 13 and lo <= 11:
         return True
     return hi >= 16 and (hi - 16) % 3 == 0 and lo >= 12 and hi - lo <= 4
+
+
+STAGE_LABELS = {
+    "final": "决赛",
+    "semi": "半决赛",
+    "quarter": "四分之一决赛",
+    "third": "季军赛",
+}
+
+
+def stage_key(raw: object) -> str:
+    """Normalize an HLTV stage name to final/semi/quarter/third, else empty.
+
+    HLTV spellings vary by surface: ``Quarter-final`` on a match page,
+    ``Quarter-finals``/``Quarters`` in a bracket, ``3rd place decider
+    match`` for a third-place playoff. Upper/lower-bracket finals and
+    group deciders are deliberately not mapped.
+    """
+    text = _clean(str(raw or "")).lower()
+    if not text:
+        return ""
+    if text in STAGE_LABELS:
+        return text
+    if "3rd place" in text or "third place" in text:
+        return "third"
+    if "quarter" in text:
+        return "quarter"
+    if "semi" in text:
+        return "semi"
+    if text in {"final", "grand final"} or "grand final" in text:
+        return "final"
+    return ""
+
+
+def stage_label(stage: object) -> str:
+    key = str(stage or "").strip()
+    if key in STAGE_LABELS:
+        return STAGE_LABELS[key]
+    return STAGE_LABELS.get(stage_key(key), "")
+
+
+_INFO_STAGE = re.compile(r'preformatted-text">\s*Best of \d+[^<]*?\*\s*([^<]+)', re.I)
+
+
+def parse_match_stage(html: str) -> str:
+    """Stage from a match page Information line: ``Best of 3 (LAN) * Semi-final``."""
+    found = _INFO_STAGE.search(html or "")
+    return stage_key(found.group(1)) if found else ""
+
+
+_BRACKET_JSON = re.compile(r'data-slotted-bracket-json="([^"]*)"', re.I)
+
+
+def _match_ids_in(obj: object, out: set[str]) -> None:
+    if isinstance(obj, dict):
+        if "matchId" in obj and "matchPageURL" in obj:
+            out.add(str(obj["matchId"]))
+            return
+        for value in obj.values():
+            _match_ids_in(value, out)
+    elif isinstance(obj, list):
+        for value in obj:
+            _match_ids_in(value, out)
+
+
+def parse_event_stages(html: str) -> dict[str, str]:
+    """Match id -> stage key, from the brackets embedded on an event page.
+
+    A bracket named ``3rd Place Decider Match`` holds a single round
+    called ``Tiebreaker``, so the bracket name wins there. Other
+    brackets (Playoffs, Swiss, groups) label each round themselves.
+    """
+    result: dict[str, str] = {}
+    for raw in _BRACKET_JSON.findall(html or ""):
+        try:
+            bracket = json.loads(unescape(raw))
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(bracket, dict):
+            continue
+        bracket_key = stage_key(bracket.get("name"))
+        rounds = bracket.get("rounds") or []
+        for rnd in rounds:
+            if not isinstance(rnd, dict):
+                continue
+            round_name = rnd.get("roundName") if isinstance(rnd.get("roundName"), dict) else {}
+            key = ""
+            if bracket_key == "third":
+                key = "third"
+            else:
+                key = stage_key(round_name.get("name")) or stage_key(round_name.get("shortName"))
+                if not key and bracket_key and len(rounds) == 1:
+                    key = bracket_key
+            if not key:
+                continue
+            ids: set[str] = set()
+            _match_ids_in(rnd, ids)
+            for mid in ids:
+                result[mid] = key
+    return result
+
+
+_EVENT_STAGE_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
+EVENT_STAGE_TTL = 3600.0
+
+
+def cached_event_stages(event_id: str) -> dict[str, str] | None:
+    """Fresh stage map for an event, or None when it must be fetched."""
+    entry = _EVENT_STAGE_CACHE.get(str(event_id or "").strip())
+    if not entry:
+        return None
+    import time as _time
+
+    at, stages = entry
+    return stages if _time.monotonic() - at < EVENT_STAGE_TTL else None
+
+
+def fetch_event_stage_map(event_id: str, timeout: float = 20.0) -> dict[str, str]:
+    """Stage map for one event from its page brackets. Empty on failure."""
+    eid = str(event_id or "").strip()
+    if not eid:
+        return {}
+    fresh = cached_event_stages(eid)
+    if fresh is not None:
+        return fresh
+    _st, body, _ = request(f"https://www.hltv.org/events/{eid}/x", timeout=timeout)
+    stages = parse_event_stages(body.decode("utf-8", "replace"))
+    import time as _time
+
+    _EVENT_STAGE_CACHE[eid] = (_time.monotonic(), stages)
+    if stages:
+        log.info("event stages id=%s n=%s", eid, len(stages))
+    return stages
+
+
+def apply_event_stages(rows: list[dict], stage_maps: dict[str, dict[str, str]]) -> list[dict]:
+    """Set ``stage`` on each row from its event's stage map."""
+    for row in rows:
+        smap = stage_maps.get(str(row.get("event_id") or "").strip()) or {}
+        key = smap.get(str(row.get("id") or "").strip())
+        if key:
+            row["stage"] = key
+    return rows
 
 
 def map_order(row: dict) -> tuple[str, list[str]]:

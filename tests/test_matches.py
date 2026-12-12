@@ -144,6 +144,86 @@ def test_livescore_slots_carry_team_ids_not_one_two():
     assert row["won2"] == "1"
 
 
+def test_stage_key_normalizes_hltv_spellings():
+    from hltv_bot.matches import stage_key, stage_label
+
+    assert stage_key("Grand final") == "final"
+    assert stage_key("Final") == "final"
+    assert stage_key("Semi-final") == "semi"
+    assert stage_key("Semi-finals") == "semi"
+    assert stage_key("Semis") == "semi"
+    assert stage_key("Quarter-final") == "quarter"
+    assert stage_key("Quarterfinals1") == "quarter"
+    assert stage_key("3rd place decider match") == "third"
+    assert stage_key("3rd Place Decider Match") == "third"
+    assert stage_key("third") == "third"
+    assert stage_key("Tiebreaker") == ""
+    assert stage_key("Decider match") == ""
+    assert stage_key("Upper bracket final") == ""
+    assert stage_key("") == ""
+    assert stage_label("semi") == "半决赛"
+    assert stage_label("Grand final") == "决赛"
+    assert stage_label("quarter") == "四分之一决赛"
+    assert stage_label("third") == "季军赛"
+    assert stage_label("") == ""
+
+
+def test_parse_match_stage_reads_information_line():
+    from hltv_bot.matches import parse_match_stage
+
+    html = '<span class="headline">Information</span><div class="padding preformatted-text">Best of 3 (LAN) * Semi-final</div>'
+    assert parse_match_stage(html) == "semi"
+    html = '<div class="padding preformatted-text">Best of 5 (LAN) * Grand final</div>'
+    assert parse_match_stage(html) == "final"
+    html = '<div class="padding preformatted-text">Best of 3 (LAN) * 3rd place decider match</div>'
+    assert parse_match_stage(html) == "third"
+    assert parse_match_stage('<div class="padding preformatted-text">Best of 3 (online) * Group stage</div>') == ""
+
+
+def test_parse_event_stages_reads_brackets_including_third_place():
+    import json
+    from html import escape as _html_escape
+
+    from hltv_bot.matches import apply_event_stages, parse_event_stages
+
+    def bracket(payload: dict) -> str:
+        return f'data-slotted-bracket-json="{_html_escape(json.dumps(payload), quote=True)}"'
+
+    def slot(mid: int) -> dict:
+        return {"slotId": {"id": f"S{mid}"}, "matchup": {"match": {"matchId": mid, "matchPageURL": f"/matches/{mid}/x"}}}
+
+    playoffs = {
+        "name": "Playoffs",
+        "rounds": [
+            {"roundName": {"name": "Quarter-finals", "shortName": "Quarters"}, "slot1": slot(101), "slot2": slot(102)},
+            {"roundName": {"name": "Semi-finals", "shortName": "Semis"}, "slot1": slot(103)},
+            {"roundName": {"name": "Grand final", "shortName": "Grand final"}, "slot1": slot(105)},
+        ],
+    }
+    third_place = {
+        "name": "3rd Place Decider Match",
+        "rounds": [{"roundName": {"name": "Tiebreaker", "shortName": "Tiebreaker"}, "slot1": slot(104)}],
+    }
+    swiss = {
+        "name": "Swiss stage",
+        "rounds": [{"roundName": {"name": "Decider matches", "shortName": "Decider"}, "slot1": slot(106)}],
+    }
+    html = "<div " + bracket(playoffs) + "></div><div " + bracket(third_place) + "></div><div " + bracket(swiss) + "></div>"
+    stages = parse_event_stages(html)
+    assert stages == {"101": "quarter", "102": "quarter", "103": "semi", "104": "third", "105": "final"}
+    rows = [
+        {"id": "103", "event_id": "8302"},
+        {"id": "104", "event_id": "8302"},
+        {"id": "999", "event_id": "8302"},
+        {"id": "105", "event_id": "1"},
+    ]
+    apply_event_stages(rows, {"8302": stages})
+    assert rows[0]["stage"] == "semi"
+    assert rows[1]["stage"] == "third"
+    assert "stage" not in rows[2]
+    assert "stage" not in rows[3]
+
+
 def test_series_maps_lead_with_the_current_one():
     from hltv_bot.matches import map_order
 

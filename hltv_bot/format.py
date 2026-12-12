@@ -4,7 +4,7 @@ import re
 from html import escape
 
 from hltv_bot.events import classify_tier, tier_label
-from hltv_bot.matches import both_sides_open, map_order
+from hltv_bot.matches import both_sides_open, map_order, stage_label
 
 
 def h(text: object) -> str:
@@ -116,6 +116,9 @@ def format_match_list(
             map_bits.extend(h(name) for name in rest)
             if fmt:
                 map_bits.append(h(fmt))
+            stage_text = stage_label(r.get("stage"))
+            if stage_text:
+                map_bits.append(f"<b>{h(stage_text)}</b>")
             if map_bits:
                 face += "\n" + " · ".join(map_bits)
             url = (r.get("url") or "").strip()
@@ -199,6 +202,9 @@ def format_match_list_rich(
             t1 = h(r.get("team1") or r.get("title") or "?")
             t2 = h(r.get("team2") or "")
             vs = f"<b>{t1}</b> – {t2}" if t2 else f"<b>{t1}</b>"
+            stage_text = stage_label(r.get("stage"))
+            if stage_text:
+                vs += f" · <b>{h(stage_text)}</b>"
             n = star_n(r)
             stars = "⭐" * n if n else ""
             status = "<mark>LIVE</mark>" if live else stars

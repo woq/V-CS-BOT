@@ -29,7 +29,14 @@ from hltv_bot.events import (
 )
 from hltv_bot.format import format_match_list, h
 from hltv_bot.http import CloudflareError, cf_hint
-from hltv_bot.matches import fetch_matches, prepare_match_list
+from hltv_bot.matches import (
+    apply_event_stages,
+    cached_event_stages,
+    fetch_event_stage_map,
+    fetch_matches,
+    prepare_match_list,
+    stage_label,
+)
 from hltv_bot.ratelimit import Cooldown
 from hltv_bot.reminders import (
     CST,
@@ -938,14 +945,16 @@ class HltvTelegramBot:
                 ev = h(r.get("event") or "")
                 stars = int(r.get("stars") or 0)
                 stars_txt = "★" * stars
+                stage_txt = stage_label(r.get("stage"))
+                stage_bit = f" · <b>{h(stage_txt)}</b>" if stage_txt else ""
                 if r.get("live") == "1":
                     s1 = r.get("score1") or "0"
                     s2 = r.get("score2") or "0"
-                    lines.append(f"• 🔥 <code>[LIVE]</code> <b>{t1}</b> {s1}–{s2} <b>{t2}</b> · {ev}".rstrip())
+                    lines.append(f"• 🔥 <code>[LIVE]</code> <b>{t1}</b> {s1}–{s2} <b>{t2}</b> · {ev}{stage_bit}".rstrip())
                 else:
                     tm = h(r.get("time") or "--:--")
                     prefix = f"{stars_txt} " if stars_txt else ""
-                    lines.append(f"• ⏰ <code>{tm}</code> {prefix}<b>{t1}</b> vs <b>{t2}</b> · {ev}".rstrip())
+                    lines.append(f"• ⏰ <code>{tm}</code> {prefix}<b>{t1}</b> vs <b>{t2}</b> · {ev}{stage_bit}".rstrip())
             if len(slate_matches) > 8:
                 lines.append(f"<i>... 其余 {len(slate_matches) - 8} 场详见 /matches</i>")
         else:
@@ -985,7 +994,7 @@ class HltvTelegramBot:
             # map_winners). Without both, finished maps print bare names.
             row = dict(current_rows.get(mid) or snap_matches.get(mid) or {})
             snap = snap_matches.get(mid) or {}
-            for key in ("map_rounds", "map_winners"):
+            for key in ("map_rounds", "map_winners", "stage"):
                 if not row.get(key) and snap.get(key):
                     row[key] = snap[key]
             if not row:
@@ -1419,9 +1428,47 @@ class HltvTelegramBot:
         self._backoff_extra = ladder[step]
         log.warning("adaptive backoff escalated (%s): hits=%s extra=+%.1fs err=%s", reason, self._backoff_hits, self._backoff_extra, err)
 
+    def _enrich_stages(self, rows: list[dict]) -> None:
+        """Attach bracket stages (final/semi/quarter/third) to Major/T1 rows.
+
+        One event-page fetch per event per TTL covers every match of the
+        event; the hourly cache keeps the 1s live poll free of extra
+        fetches. Best effort only: a failed fetch just leaves rows bare.
+        """
+        try:
+            event_ids: list[str] = []
+            for row in rows:
+                eid = str(row.get("event_id") or "").strip()
+                if not eid or eid in event_ids:
+                    continue
+                try:
+                    stars = int(str(row.get("stars") or 0))
+                except ValueError:
+                    stars = 0
+                if classify_tier(str(row.get("event") or ""), stars=stars) in {"Major", "T1"}:
+                    event_ids.append(eid)
+            stage_maps: dict[str, dict[str, str]] = {}
+            budget = 1
+            for eid in event_ids:
+                smap = cached_event_stages(eid)
+                if smap is None and budget > 0:
+                    budget -= 1
+                    try:
+                        smap = fetch_event_stage_map(eid)
+                    except Exception as e:
+                        log.warning("event stages fetch failed id=%s: %s", eid, str(e)[:120])
+                        smap = {}
+                if smap:
+                    stage_maps[eid] = smap
+            if stage_maps:
+                apply_event_stages(rows, stage_maps)
+        except Exception:
+            log.exception("stage enrichment failed")
+
     def _refresh_list(self) -> None:
         try:
             self._list_rows = fetch_matches(fresh=True)
+            self._enrich_stages(self._list_rows)
             self._consecutive_success += 1
             if self._consecutive_success >= 4 and self._backoff_hits > 0:
                 self._backoff_hits = max(0, self._backoff_hits - 1)
