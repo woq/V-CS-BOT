@@ -1,9 +1,18 @@
 import threading
+import time
+
 from hltv_bot.bot import DEFAULT_ADMIN_ID, HltvTelegramBot
 from hltv_bot.cdp import CdpSnapshot, CdpUnavailable
 from datetime import datetime
 
-from hltv_bot.keeper import ADMIN_CHALLENGE_EVERY, reload_slot, tick_keeper
+from hltv_bot.keeper import (
+    ADMIN_CHALLENGE_EVERY,
+    KEEPER_HEALTH_MAX_AGE,
+    keeper_tab_challenged,
+    note_keeper_health,
+    reload_slot,
+    tick_keeper,
+)
 from hltv_bot.matches import CST
 
 
@@ -46,6 +55,7 @@ def test_challenge_alerts_photo_not_deleted(tmp_path, monkeypatch):
     photo_ids = [900 + i for i in range(len(tg.photos))]
     assert not (set(photo_ids) & set(tg.deleted))
     assert bot.keeper_clearance is False
+    assert keeper_tab_challenged() is True
     assert "challenge" in tg.sent[0][1].lower() or "challenge" in tg.photos[0][2].lower()
 
 
@@ -68,6 +78,7 @@ def test_cdp_down_does_not_raise(tmp_path, monkeypatch):
     monkeypatch.setattr(bot._keeper_stop, "wait", stop_soon)
     _loop(bot)
     assert bot.keeper_cdp == "down"
+    assert keeper_tab_challenged() is None
     assert any("cdp down" in t[1] for t in tg.sent)
 
 
@@ -89,11 +100,21 @@ def test_healthy_tick_restores_clearance(tmp_path, monkeypatch):
     tick_keeper(bot, sleep=lambda s: None)
     assert bot.keeper_clearance is True
     assert bot.keeper_challenge is False
+    assert keeper_tab_challenged() is False
     assert any("restored" in t[1] for t in tg.sent)
 
 
 def test_challenge_interval_constant():
     assert ADMIN_CHALLENGE_EVERY >= 300
+
+
+def test_keeper_health_expires(monkeypatch):
+    note_keeper_health(False)
+    assert keeper_tab_challenged() is False
+    started = time.monotonic()
+    monkeypatch.setattr("hltv_bot.keeper.time.monotonic", lambda: started + KEEPER_HEALTH_MAX_AGE + 5)
+    assert keeper_tab_challenged() is None
+    note_keeper_health(None)
 
 
 def test_reload_anchors_follow_the_list():

@@ -437,8 +437,74 @@ def keeper_page_age(base: str = DEFAULT_CDP, *, timeout: float = 5.0) -> float |
             pass
 
 
-def reload_keeper_page(base: str = DEFAULT_CDP, *, timeout: float = 8.0) -> None:
-    """Reload the matches tab in the already-running Chrome. Does not restart Chrome."""
+_DOC_JS = """(() => {
+  const nav = performance.getEntriesByType("navigation")[0];
+  const age = (nav && nav.loadEventEnd) ? (performance.now() - nav.loadEventEnd) / 1000 : null;
+  return {ready: document.readyState, origin: performance.timeOrigin, age: age};
+})()"""
+
+
+def _document_nav(client: _CdpWs, timeout: float) -> dict | None:
+    ev = client.call(
+        "Runtime.evaluate",
+        {"expression": _DOC_JS, "returnByValue": True},
+        timeout=timeout,
+    )
+    if ev.get("exceptionDetails"):
+        raise CdpError("document nav")
+    inner = ev.get("result") if isinstance(ev.get("result"), dict) else {}
+    val = inner.get("value")
+    return val if isinstance(val, dict) else None
+
+
+def _wait_for_reload(client: _CdpWs, before: dict | None, timeout: float) -> bool:
+    """True once the document after Page.reload is complete.
+
+    Page.reload returns when the reload is issued. The old document can still
+    answer with readyState complete until the navigation actually swaps it.
+    """
+    deadline = time.monotonic() + timeout
+    before_origin = before.get("origin") if isinstance(before, dict) else None
+    saw_break = False
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            nav = _document_nav(client, timeout=min(3.0, remaining))
+        except CdpError:
+            saw_break = True
+            time.sleep(0.3)
+            continue
+        if not nav or nav.get("ready") != "complete":
+            saw_break = True
+            time.sleep(0.3)
+            continue
+        origin = nav.get("origin")
+        age = nav.get("age")
+        origin_moved = (
+            isinstance(before_origin, (int, float))
+            and isinstance(origin, (int, float))
+            and abs(float(origin) - float(before_origin)) > 1.0
+        )
+        fresh = isinstance(age, (int, float)) and 0 <= float(age) < 12.0
+        if origin_moved or (saw_break and fresh):
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def reload_keeper_page(
+    base: str = DEFAULT_CDP,
+    *,
+    timeout: float = 8.0,
+    load_timeout: float = 12.0,
+) -> bool:
+    """Reload the matches tab and wait until the new document has loaded.
+
+    Page.reload itself does not wait for load. Returns False when that load
+    was not observed. Does not restart Chrome.
+    """
     pages = _list_pages(base, min(timeout, 5.0))
     page = _pick_keeper_page(pages)
     if page is None:
@@ -448,12 +514,24 @@ def reload_keeper_page(base: str = DEFAULT_CDP, *, timeout: float = 8.0) -> None
         raise CdpUnavailable("missing webSocketDebuggerUrl")
     client = _connect_ws(ws_url, timeout)
     try:
+        for method in ("Page.enable", "Runtime.enable"):
+            try:
+                client.call(method, timeout=min(timeout, 3.0))
+            except CdpError:
+                log.debug("cdp %s skipped", method)
+        before = None
         try:
-            client.call("Page.enable", timeout=min(timeout, 3.0))
+            before = _document_nav(client, timeout=min(timeout, 3.0))
         except CdpError:
-            pass
+            before = None
         client.call("Page.reload", {"ignoreCache": False}, timeout=timeout)
         log.info("keeper page reload")
+        if load_timeout <= 0:
+            return True
+        ok = _wait_for_reload(client, before, load_timeout)
+        if not ok:
+            log.warning("keeper reload did not finish loading within %.0fs", load_timeout)
+        return ok
     finally:
         try:
             client.ws.close()

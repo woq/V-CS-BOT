@@ -24,6 +24,12 @@ log = logging.getLogger("hltv_bot.keeper")
 KEEPER_TICK_EVERY = 300.0
 ADMIN_CHALLENGE_EVERY = 1800.0
 ADMIN_CDP_DOWN_EVERY = 1800.0
+# Fetch-path decisions trust the last keeper tick only while it is still fresh.
+# Two missed ticks means the flag is unknown, not "healthy" and not "challenged".
+KEEPER_HEALTH_MAX_AGE = KEEPER_TICK_EVERY * 2.5
+_health_lock = threading.Lock()
+_health_challenge: bool | None = None
+_health_at = 0.0
 # The matches tab is a long-lived document. Its livescore client patches rows in
 # place and does not rebuild the list, so a multi-day tab keeps finished matches.
 # Reload that document at a few clock anchors. Do not restart Chrome.
@@ -33,6 +39,34 @@ QUIET_ANCHORS = ((9, 50),)
 MATCH_ANCHORS = ((1, 0), (9, 50), (16, 0))
 # A live game postpones the reload. Past this, refresh anyway.
 LIVE_RELOAD_GRACE = 2 * 3600.0
+
+
+def note_keeper_health(challenge: bool | None) -> None:
+    """Remember the last keeper-tab verdict for the fetch path.
+
+    None clears it. The fetch path must not treat a missing tick as healthy.
+    """
+    global _health_challenge, _health_at
+    with _health_lock:
+        if challenge is None:
+            _health_challenge = None
+            _health_at = 0.0
+            return
+        _health_challenge = bool(challenge)
+        _health_at = time.monotonic()
+
+
+def keeper_tab_challenged(max_age: float | None = None) -> bool | None:
+    """True when the keeper tab itself is a challenge. None if that is unknown."""
+    limit = KEEPER_HEALTH_MAX_AGE if max_age is None else max_age
+    with _health_lock:
+        challenge = _health_challenge
+        at = _health_at
+    if challenge is None or at <= 0:
+        return None
+    if time.monotonic() - at > limit:
+        return None
+    return bool(challenge)
 
 
 def cdp_url_from_env(raw: str | None) -> str | None:
@@ -78,6 +112,7 @@ def tick_keeper(bot: Any, *, sleep: Any = None) -> None:
     challenge = is_challenge_cdp(snap.title, snap.url, snap.cookies)
     bot.keeper_challenge = challenge
     bot.keeper_clearance = not challenge
+    note_keeper_health(challenge)
     if challenge:
         bot.keeper_cdp = "up"
         now = time.monotonic()
@@ -172,6 +207,7 @@ def _loop(bot: Any) -> None:
             bot._cdp_down_alerted_at = 0.0
         except CdpUnavailable as e:
             bot.keeper_cdp = "down"
+            note_keeper_health(None)
             log.warning("keeper cdp down: %s", e)
             now = time.monotonic()
             last = float(getattr(bot, "_cdp_down_alerted_at", 0.0) or 0.0)
@@ -187,6 +223,7 @@ def _loop(bot: Any) -> None:
         except Exception:
             log.exception("keeper tick")
             bot.keeper_cdp = "down"
+            note_keeper_health(None)
             now = time.monotonic()
             last = float(getattr(bot, "_cdp_down_alerted_at", 0.0) or 0.0)
             if last <= 0 or (now - last) >= ADMIN_CDP_DOWN_EVERY:

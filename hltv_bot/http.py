@@ -13,8 +13,14 @@ log = logging.getLogger("hltv_bot.http")
 # Cloudflare and network errors still add the adaptive backoff in bot.py.
 _HTML_GAP = Gap()
 HTML_MIN_GAP = 1.0
-# A challenge inside the keeper tab is often a stale __cf_bm.
-# Reload the tab and retry once, but never more than this often.
+# A subresource fetch can get a short-lived 403 while the keeper document
+# itself is fine. Retry those before touching the page. Reloading on the
+# first 403 races Page.reload (it returns before load) and pages an admin.
+# Three waits, 16s total, only on the challenge path. A clean LIVE poll
+# still returns on the first fetch and stays on the 1–1.5s clock.
+CHALLENGE_RETRY_SLEEPS = (3.0, 5.0, 8.0)
+# Reload only after those retries still fail and the keeper snapshot says
+# the tab itself is a challenge. At most once per this gap.
 CHROME_RELOAD_GAP = 90.0
 _last_chrome_reload = 0.0
 
@@ -24,6 +30,7 @@ class CloudflareError(RuntimeError):
         super().__init__(f"Cloudflare {status} on {url} {hint}".strip())
         self.status = status
         self.url = url
+        self.hint = hint
 
 
 def cf_hint() -> str:
@@ -31,18 +38,43 @@ def cf_hint() -> str:
     return "Chrome 标签页被拦：重载没用就 SSH noVNC 过 Turnstile，不要重启 hltv-chrome"
 
 
+def _retryable_challenge(err: CloudflareError) -> bool:
+    """403 / challenge HTML. A bare 429 is rate limit, not a tab to reload."""
+    hint = (getattr(err, "hint", "") or "").lower()
+    if "challenge" in hint:
+        return True
+    return err.status == 403
+
+
+def _keeper_really_challenged() -> bool:
+    """True only when the keeper thread has seen a challenge page recently."""
+    try:
+        from hltv_bot.keeper import keeper_tab_challenged
+
+        return keeper_tab_challenged() is True
+    except Exception:
+        log.debug("keeper health unavailable", exc_info=True)
+        return False
+
+
 def _reload_keeper_once() -> bool:
-    """Reload the keeper tab after a challenge. At most once per CHROME_RELOAD_GAP."""
+    """Reload the keeper tab after a confirmed challenge. At most once per gap.
+
+    Returns True only when the new document finished loading, so the retry
+    fetch does not race Page.reload.
+    """
     global _last_chrome_reload
     now = time.monotonic()
     if _last_chrome_reload and now - _last_chrome_reload < CHROME_RELOAD_GAP:
         return False
-    _last_chrome_reload = now
     try:
-        from hltv_bot.cdp import reload_keeper_page
+        from hltv_bot.cdp import reload_keeper_page, vnc_up
 
-        reload_keeper_page()
-        return True
+        if vnc_up():
+            log.info("keeper reload skipped while vnc is up")
+            return False
+        _last_chrome_reload = now
+        return bool(reload_keeper_page())
     except Exception as e:
         log.debug("keeper reload after challenge failed: %s", e)
         return False
@@ -71,20 +103,41 @@ def _check_chrome_reply(url: str, status: int, body: bytes, hdrs: dict[str, str]
     return status, body, hdrs
 
 
-def _via_chrome(url: str, timeout: float) -> tuple[int, bytes, dict[str, str]]:
+def _fetch_once(url: str, timeout: float) -> tuple[int, bytes, dict[str, str]]:
     from hltv_bot.cdp import fetch_via_chrome
 
     status, body, hdrs = fetch_via_chrome(url, timeout=timeout)
-    try:
-        return _check_chrome_reply(url, status, body, hdrs)
-    except CloudflareError:
-        # A long-lived tab's __cf_bm goes stale. One reload usually clears it.
-        if not _reload_keeper_once():
-            raise
-    log.info("challenge in keeper tab, retrying after reload url=%s", url)
-    time.sleep(2.0)
-    status, body, hdrs = fetch_via_chrome(url, timeout=timeout)
     return _check_chrome_reply(url, status, body, hdrs)
+
+
+def _via_chrome(url: str, timeout: float) -> tuple[int, bytes, dict[str, str]]:
+    try:
+        return _fetch_once(url, timeout)
+    except CloudflareError as err:
+        if not _retryable_challenge(err):
+            raise
+        last = err
+    log.info("transient challenge, retrying url=%s", url)
+    for delay in CHALLENGE_RETRY_SLEEPS:
+        time.sleep(delay)
+        try:
+            got = _fetch_once(url, timeout)
+        except CloudflareError as err:
+            last = err
+            if not _retryable_challenge(err):
+                raise
+            continue
+        log.info("transient challenge cleared url=%s", url)
+        return got
+    tab_challenged = _keeper_really_challenged()
+    if tab_challenged and _reload_keeper_once():
+        log.info("keeper tab challenged, retrying after reload url=%s", url)
+        try:
+            return _fetch_once(url, timeout)
+        except CloudflareError as err:
+            last = err
+    log.warning("challenge remains url=%s keeper_tab_challenged=%s", url, tab_challenged)
+    raise last
 
 
 def request(

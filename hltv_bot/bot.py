@@ -73,6 +73,10 @@ MATCH_PAGE_MAX = 1.5
 # waits this long so a live series cannot turn into a second poll stream.
 RESULT_RETRY_GAP = 20.0
 CF_ALERT_EVERY = 1800.0
+# A fetch can be challenged while the keeper tab is fine. That usually clears
+# in a minute or two. Tell an admin only if the same fetch is still failing
+# after this long, and do not call it a Turnstile block.
+CF_FETCH_HOLD = 120.0
 STATE_PATH = Path("data/reminders.json")
 # Telegram will not accept another send to these. A photo-permission error is
 # separate: the chat can still take the caption as text.
@@ -300,6 +304,7 @@ class HltvTelegramBot:
         self.last_poll_at = 0.0
         self.last_error = ""
         self._cf_alerted_at = 0.0
+        self._cf_fetch_fail_since: dict[str, float] = {}
         self.keeper_cdp = "off"
         self.keeper_title = ""
         self.keeper_url_seen = ""
@@ -1396,13 +1401,43 @@ class HltvTelegramBot:
             except Exception:
                 log.exception("remind chat=%s", gid)
 
+    def _clear_cf_blip(self, where: str) -> None:
+        self._cf_fetch_fail_since.pop(where, None)
+
     def _note_cf(self, where: str, err: Exception) -> None:
         self.last_error = f"{where}: {err}"
         now = time.monotonic()
+        from hltv_bot.keeper import keeper_tab_challenged
+
+        # The keeper thread already checks the real tab. A fetch 403 with a
+        # normal tab is not "go pass Turnstile".
+        if keeper_tab_challenged() is True:
+            self._cf_fetch_fail_since.pop(where, None)
+            if self._cf_alerted_at and now - self._cf_alerted_at < CF_ALERT_EVERY:
+                return
+            self._cf_alerted_at = now
+            self._notify_admins(f"<b>HLTV Cloudflare 拦截</b>\n{h(where)}\n{h(cf_hint())}")
+            return
+        since = float(self._cf_fetch_fail_since.get(where) or 0.0)
+        if since <= 0:
+            self._cf_fetch_fail_since[where] = now
+            log.warning("fetch challenged, keeper tab not blocked where=%s err=%s", where, err)
+            return
+        if now - since < CF_FETCH_HOLD:
+            log.warning(
+                "fetch still challenged, holding alert where=%s age=%.0fs",
+                where,
+                now - since,
+            )
+            return
         if self._cf_alerted_at and now - self._cf_alerted_at < CF_ALERT_EVERY:
             return
         self._cf_alerted_at = now
-        self._notify_admins(f"<b>HLTV Cloudflare 拦截</b>\n{h(where)}\n{h(cf_hint())}")
+        self._notify_admins(
+            f"<b>HLTV 抓取连续被拦截</b>\n{h(where)}\n"
+            "标签页本身是开着的，只是里面的 fetch 一直被 Cloudflare 挑战。"
+            "已经在退避，先看日志。"
+        )
 
     def _maybe_events(self) -> None:
         now = time.monotonic()
@@ -1412,6 +1447,7 @@ class HltvTelegramBot:
             return
         try:
             self._event_rows = fetch_events()
+            self._clear_cf_blip("events")
         except CloudflareError as e:
             self._note_cf("events", e)
             self._events_retry_at = now + 300
@@ -1472,6 +1508,7 @@ class HltvTelegramBot:
     def _refresh_list(self) -> None:
         try:
             self._list_rows = fetch_matches(fresh=True)
+            self._clear_cf_blip("matches")
             self._enrich_stages(self._list_rows)
             self._consecutive_success += 1
             if self._consecutive_success >= 4 and self._backoff_hits > 0:

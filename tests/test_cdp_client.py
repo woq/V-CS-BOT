@@ -4,7 +4,7 @@ from urllib.error import URLError
 
 import pytest
 
-from hltv_bot.cdp import CdpUnavailable, _CdpWs, _pick_keeper_page, fetch_keeper_snapshot
+from hltv_bot.cdp import CdpUnavailable, _CdpWs, _pick_keeper_page, fetch_keeper_snapshot, reload_keeper_page
 
 
 def test_pick_keeper_prefers_list_over_match_tab():
@@ -187,5 +187,69 @@ def test_close_extra_pages_drops_unrelated_matches_and_keeps_keeper(monkeypatch)
     )
     assert n == 1
     assert closed == ["http://127.0.0.1:9222/json/close/t3"]
+
+
+def _scripted_page(monkeypatch, handler):
+    class Ws:
+        def __init__(self):
+            self.sent = []
+
+        def send(self, data):
+            self.sent.append(data)
+
+        def settimeout(self, t):
+            pass
+
+        def recv(self):
+            payload = json.loads(self.sent[-1])
+            return json.dumps({"id": payload["id"], "result": handler(payload)})
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        "hltv_bot.cdp._list_pages",
+        lambda base, timeout: [
+            {
+                "type": "page",
+                "url": "https://www.hltv.org/matches",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/1",
+            }
+        ],
+    )
+    monkeypatch.setattr("hltv_bot.cdp._connect_ws", lambda *a, **k: _CdpWs(Ws()))
+
+
+def test_reload_waits_until_the_new_document_is_complete(monkeypatch):
+    evals = {"n": 0}
+    methods: list[str] = []
+
+    def handler(payload):
+        method = payload["method"]
+        methods.append(method)
+        if method != "Runtime.evaluate":
+            return {}
+        evals["n"] += 1
+        if evals["n"] == 1:
+            value = {"ready": "complete", "origin": 1000.0, "age": 4000.0}
+        else:
+            value = {"ready": "complete", "origin": 9000.0, "age": 0.2}
+        return {"result": {"value": value}}
+
+    _scripted_page(monkeypatch, handler)
+    assert reload_keeper_page(load_timeout=2.0) is True
+    assert "Page.reload" in methods
+    assert methods.index("Page.reload") < len(methods) - 1
+    assert evals["n"] == 2
+
+
+def test_reload_does_not_treat_the_old_document_as_loaded(monkeypatch):
+    def handler(payload):
+        if payload["method"] != "Runtime.evaluate":
+            return {}
+        return {"result": {"value": {"ready": "complete", "origin": 1000.0, "age": 4000.0}}}
+
+    _scripted_page(monkeypatch, handler)
+    assert reload_keeper_page(load_timeout=0.4) is False
 
 
