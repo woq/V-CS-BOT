@@ -138,7 +138,6 @@ def _healthy(monkeypatch, bot):
     )
     monkeypatch.setattr("hltv_bot.keeper.fetch_keeper_snapshot", lambda *a, **k: snap)
     monkeypatch.setattr("hltv_bot.keeper.close_extra_pages", lambda *a, **k: None)
-    monkeypatch.setattr("hltv_bot.keeper.vnc_up", lambda: False)
     return snap
 
 
@@ -191,13 +190,18 @@ def test_live_match_postpones_reload(tmp_path, monkeypatch):
     assert bot._keeper_reload_slot == "2026-12-01 09:50"
 
 
-def test_vnc_skips_page_reload(tmp_path, monkeypatch):
+def test_page_reloads_even_with_vnc_on(tmp_path, monkeypatch):
     bot, _tg = _bot(tmp_path)
     _healthy(monkeypatch, bot)
-    monkeypatch.setattr("hltv_bot.keeper.vnc_up", lambda: True)
+    monkeypatch.setattr("hltv_bot.cdp.vnc_up", lambda: True)
+    bot._list_rows = [{"id": "1", "live": "0"}]
+    bot._keeper_reload_slot = "2026-12-01 09:50"
     monkeypatch.setattr(
-        "hltv_bot.keeper.reload_keeper_page",
-        lambda *a, **k: (_ for _ in ()).throw(AssertionError("reload")),
+        "hltv_bot.keeper._clock",
+        lambda: datetime(2026, 12, 1, 17, 0, tzinfo=CST),
     )
+    seen: list[str] = []
+    monkeypatch.setattr("hltv_bot.keeper.reload_keeper_page", lambda url: seen.append(url))
     tick_keeper(bot, sleep=lambda s: None)
-    assert getattr(bot, "_keeper_reload_slot", None) is None
+    assert seen == ["http://127.0.0.1:9222"]
+    assert bot._keeper_reload_slot == "2026-12-01 16:00"

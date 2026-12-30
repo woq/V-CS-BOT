@@ -179,7 +179,7 @@ def test_close_extra_pages_drops_unrelated_matches_and_keeps_keeper(monkeypatch)
 
     monkeypatch.setattr("hltv_bot.cdp._list_pages", fake_list)
     monkeypatch.setattr("hltv_bot.cdp._http_json", fake_http)
-    monkeypatch.setattr("hltv_bot.cdp.vnc_up", lambda: False)
+    monkeypatch.setattr("hltv_bot.cdp.vnc_up", lambda: True)
 
     n = close_extra_pages(
         "http://127.0.0.1:9222",

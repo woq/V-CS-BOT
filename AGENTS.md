@@ -5,7 +5,7 @@
 主线在 `main`：赛程/赛事提醒 + 赛程总页比分监控。常驻 **headed Chrome + Xvfb**（`hltv-chrome`）；bot `run()` 里起 keeper 线程（只 attach `:9222`）。**不要** `--headless`，**不要** deploy 时 `systemctl start/restart hltv-chrome`。
 
 - 页面 HTML 只在 keeper tab 里 `fetch`。关 keeper：`HLTV_CDP_URL=off`。
-- fetch 遇到瞬时 403 / challenge 时，先在 keeper 标签页里短退避重试（大约 3 次，合计 10–20 秒），不要立刻重载。多次仍失败，并且 keeper 最近一次快照确认是挑战页（没有可用的 `cf_clearance`，或标题是 Just a moment），才重载 keeper 页，并等到这次 load 完成再抓一次（`http.CHROME_RELOAD_GAP` 90 秒内只重载一次）。重载没用就 SSH noVNC 过 Turnstile，不要重启 `hltv-chrome`。标签页正常时不要发「去过 Turnstile」的告警。`/status` 顶行有版本、build 时间、commit、运行时长。
+- fetch 遇到瞬时 403 / challenge 时，先在 keeper 标签页里短退避重试（大约 3 次，合计 10–20 秒），不要立刻重载。多次仍失败，并且 keeper 最近一次快照确认是挑战页（没有可用的 `cf_clearance`，或标题是 Just a moment），才重载 keeper 页，并等到这次 load 完成再抓一次（`http.CHROME_RELOAD_GAP` 90 秒内只重载一次）。noVNC 现在常开，重载与清多余标签不看 vnc 开关；重载没用就直接在 noVNC 过 Turnstile，不要重启 `hltv-chrome`。标签页正常时不要发「去过 Turnstile」的告警。`/status` 顶行有版本、build 时间、commit、运行时长。
 - 战队/赛事图标由 `img-cdn` 提供，它按 `Accept` 协商：**要 AVIF 就给 AVIF**，卡片（WeasyPrint）画不出来。请求一律用 `image/png,image/webp,image/svg+xml,…`；万一回来 WebP/AVIF 也要转 PNG（`team_logos._as_image`）。keeper tab 里抓图用 `credentials: "omit"`，带 cookie 的跨站 fetch 会被拦。
 - 通知只发 `data/chats.json` 里的群，默认 `disable_notification`（`/silent off` 才响）。
 - 权限：本群 Telegram 群管可 `/watch` `/stop` `/follow`（本群开关）`/allow`（本群）等；已授权群成员可 `/bump`；**仅** `TELEGRAM_ADMIN_IDS`（owner）可 `/silent` `/stars` `/track` `/ignore` 及全局名单、远程 `/allow -100…`。

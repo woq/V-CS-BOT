@@ -35,7 +35,7 @@ class CloudflareError(RuntimeError):
 
 def cf_hint() -> str:
     """What an admin can do after Cloudflare blocks a page fetch."""
-    return "Chrome 标签页被拦：重载没用就 SSH noVNC 过 Turnstile，不要重启 hltv-chrome"
+    return "Chrome 标签页被拦：重载没用就在 noVNC 过 Turnstile，不要重启 hltv-chrome"
 
 
 def _retryable_challenge(err: CloudflareError) -> bool:
@@ -68,11 +68,8 @@ def _reload_keeper_once() -> bool:
     if _last_chrome_reload and now - _last_chrome_reload < CHROME_RELOAD_GAP:
         return False
     try:
-        from hltv_bot.cdp import reload_keeper_page, vnc_up
+        from hltv_bot.cdp import reload_keeper_page
 
-        if vnc_up():
-            log.info("keeper reload skipped while vnc is up")
-            return False
         _last_chrome_reload = now
         return bool(reload_keeper_page())
     except Exception as e:

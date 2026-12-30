@@ -15,7 +15,6 @@ from hltv_bot.cdp import (
     fetch_keeper_snapshot,
     is_challenge_cdp,
     reload_keeper_page,
-    vnc_up,
 )
 from hltv_bot.matches import CST
 
@@ -89,11 +88,7 @@ def _alert_challenge(bot: Any, snap: Any) -> None:
         f"cf_clearance={clearance}\n"
         f"tab=<code>{tab}</code>"
     )
-    body = (
-        caption
-        + "\nDo not restart Chrome. SSH tunnel noVNC and pass Turnstile.\n"
-        "<code>ssh -L 6080:127.0.0.1:6080 root@YOUR_SERVER_IP</code>"
-    )
+    body = caption + "\nDo not restart Chrome. Pass Turnstile in the always-on noVNC."
     if snap.screenshot_png:
         bot._notify_admins_photo(snap.screenshot_png, caption=caption, filename="cf-challenge.png")
     bot._notify_admins(body)
@@ -131,17 +126,16 @@ def tick_keeper(bot: Any, *, sleep: Any = None) -> None:
         bot._notify_admins("<b>HLTV Chrome keeper: clearance restored</b>")
         bot._was_challenge = False
         bot._challenge_alerted_at = 0.0
-    if not vnc_up():
-        keep_urls: list[str] = []
-        w = getattr(bot, "watch", None)
-        if w is not None and not w.stop.is_set():
-            mu = str((w.meta or {}).get("url") or "")
-            if mu:
-                keep_urls.append(mu)
-        try:
-            close_extra_pages(url, keep_urls=keep_urls)
-        except Exception:
-            log.debug("close extra tabs skipped", exc_info=True)
+    keep_urls: list[str] = []
+    w = getattr(bot, "watch", None)
+    if w is not None and not w.stop.is_set():
+        mu = str((w.meta or {}).get("url") or "")
+        if mu:
+            keep_urls.append(mu)
+    try:
+        close_extra_pages(url, keep_urls=keep_urls)
+    except Exception:
+        log.debug("close extra tabs skipped", exc_info=True)
     _maybe_reload_page(bot, url)
 
 
@@ -171,8 +165,6 @@ def _maybe_reload_page(bot: Any, url: str) -> None:
     restart does not reload Chrome's page. A later slot does. A live match
     postpones the refresh for up to LIVE_RELOAD_GRACE.
     """
-    if vnc_up():
-        return
     now = _clock()
     rows = list(getattr(bot, "_list_rows", None) or [])
     has_matches = any(str(row.get("id") or "") for row in rows)
@@ -215,7 +207,7 @@ def _loop(bot: Any) -> None:
                 bot._notify_admins(
                     "<b>HLTV Chrome keeper: cdp down</b>\n"
                     "Chrome Restart=no. <code>systemctl start xvfb@99 hltv-chrome</code> "
-                    "then SSH tunnel 6080 and pass Turnstile.\n"
+                    "then pass Turnstile in the always-on noVNC.\n"
                     f"<code>{html.escape(str(e)[:200])}</code>"
                 )
                 bot._cdp_down_alerted_at = now

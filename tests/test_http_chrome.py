@@ -141,7 +141,7 @@ def test_real_challenge_reloads_after_retries_and_waits_for_load(monkeypatch):
     http._last_chrome_reload = 0.0
     monkeypatch.setattr("hltv_bot.http._HTML_GAP.sleep", lambda *a, **k: 0.0)
     monkeypatch.setattr("hltv_bot.http.time.sleep", lambda *a, **k: None)
-    monkeypatch.setattr("hltv_bot.cdp.vnc_up", lambda: False)
+    monkeypatch.setattr("hltv_bot.cdp.vnc_up", lambda: True)
     reloads: list[bool] = []
     fetches: list[int] = []
 
@@ -168,7 +168,7 @@ def test_reload_that_does_not_finish_does_not_fetch_into_it(monkeypatch):
     http._last_chrome_reload = 0.0
     monkeypatch.setattr("hltv_bot.http._HTML_GAP.sleep", lambda *a, **k: 0.0)
     monkeypatch.setattr("hltv_bot.http.time.sleep", lambda *a, **k: None)
-    monkeypatch.setattr("hltv_bot.cdp.vnc_up", lambda: False)
+    monkeypatch.setattr("hltv_bot.cdp.vnc_up", lambda: True)
     fetches: list[int] = []
 
     def fake_chrome(url, timeout=25.0):
@@ -185,12 +185,12 @@ def test_reload_that_does_not_finish_does_not_fetch_into_it(monkeypatch):
     assert len(fetches) == 1 + len(CHALLENGE_RETRY_SLEEPS)
 
 
-def test_challenge_reload_respects_gap_and_skips_vnc(monkeypatch):
+def test_challenge_reload_respects_gap_with_vnc_on(monkeypatch):
     note_keeper_health(True)
     http._last_chrome_reload = 0.0
     monkeypatch.setattr("hltv_bot.http._HTML_GAP.sleep", lambda *a, **k: 0.0)
     monkeypatch.setattr("hltv_bot.http.time.sleep", lambda *a, **k: None)
-    monkeypatch.setattr("hltv_bot.cdp.vnc_up", lambda: False)
+    monkeypatch.setattr("hltv_bot.cdp.vnc_up", lambda: True)
     reloads: list[int] = []
 
     def fake_chrome(url, timeout=25.0):
@@ -210,14 +210,13 @@ def test_challenge_reload_respects_gap_and_skips_vnc(monkeypatch):
     except CloudflareError:
         pass
     assert reloads == [1]
-    monkeypatch.setattr("hltv_bot.cdp.vnc_up", lambda: True)
     http._last_chrome_reload = 0.0
     try:
         request("https://www.hltv.org/matches")
         assert False, "expected CloudflareError"
     except CloudflareError:
         pass
-    assert reloads == [1]
+    assert reloads == [1, 1]
 
 
 def test_cf_hint_points_at_the_keeper_tab():

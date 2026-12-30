@@ -546,9 +546,7 @@ def close_extra_pages(
     keep_urls: list[str] | None = None,
     timeout: float = 3.0,
 ) -> int:
-    """Drop extra HLTV tabs; keep keeper /matches and optional watch URL. Skip when VNC is up."""
-    if vnc_up():
-        return 0
+    """Drop extra HLTV tabs; keep keeper /matches and optional watch URL."""
     keep = tuple(u.rstrip("/") for u in (keep_urls or []) if u)
     pages = _list_pages(base, timeout)
     n = 0
